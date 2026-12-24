@@ -2,9 +2,10 @@ import { useRef, useCallback, useEffect } from 'react';
 import { Jungle, Formant, makeImpulseResponse, detectPitch, f2m, m2f, nearestScale, musicalStrength, centsOff, nName } from '../audioUtils.js';
 import { ESCALAS } from '../constants.js';
 
-const NG = { openTh: 0.006, closeTh: 0.0032, attack: 0.004, release: 0.18, state: 0, env: 0 };
+
 
 export function useAudioEngine(prodRef, onPitchUpdate) {
+  const gate = useRef({ openTh: 0.006, closeTh: 0.0032, attack: 0.004, release: 0.18, state: 0, env: 0 });
   const actxRef = useRef(null);
   const nodesRef = useRef({});
   const micLevelRef = useRef(0);
@@ -25,8 +26,10 @@ export function useAudioEngine(prodRef, onPitchUpdate) {
   }, []);
 
   const initAudio = useCallback(async () => {
+    gate.current.state = gate.current.env = 0;
+    gate.current.last = 0;
     const AudioContext = window.AudioContext || window.webkitAudioContext;
-    const actx = new AudioContext({ latencyHint: 'playback' });
+    const actx = new AudioContext({ latencyHint: 'interactive' });
     if (actx.state === 'suspended') await actx.resume();
     actxRef.current = actx;
 
@@ -56,11 +59,11 @@ export function useAudioEngine(prodRef, onPitchUpdate) {
 
     const dly2 = actx.createDelay(0.5); dly2.delayTime.value = 0.06;
     const j2 = new Jungle(actx), fm2 = new Formant(actx), gV2 = actx.createGain(); gV2.gain.value = 0;
-    noiseGate.connect(dly2); dly2.connect(j2.i); j2.o.connect(fm2.i); fm2.o.connect(gV2); gV2.connect(wetBus); fm2.o.connect(reverb);
+    noiseGate.connect(dly2); dly2.connect(j2.i); j2.o.connect(fm2.i); fm2.o.connect(gV2); gV2.connect(wetBus); gV2.connect(reverb);
 
     const dly3 = actx.createDelay(0.5); dly3.delayTime.value = 0.10;
     const j3 = new Jungle(actx), fm3 = new Formant(actx), gV3 = actx.createGain(); gV3.gain.value = 0;
-    noiseGate.connect(dly3); dly3.connect(j3.i); j3.o.connect(fm3.i); fm3.o.connect(gV3); gV3.connect(wetBus); fm3.o.connect(reverb);
+    noiseGate.connect(dly3); dly3.connect(j3.i); j3.o.connect(fm3.i); fm3.o.connect(gV3); gV3.connect(wetBus); gV3.connect(reverb);
 
     const destNode = actx.createMediaStreamDestination();
     gDry.connect(actx.destination); gWet.connect(actx.destination);
@@ -168,8 +171,11 @@ export function useAudioEngine(prodRef, onPitchUpdate) {
     let s = 0;
     for (let i = 0; i < b.length; i++) s += b[i] * b[i];
     const rms = Math.sqrt(s / b.length);
+    const NG = gate.current;
     const a = rms > NG.env ? NG.attack : NG.release;
-    NG.env = NG.env * (1 - a) + rms * a;
+    const alpha = 1 - Math.exp(-Math.max(0, actxRef.current.currentTime - (NG.last ?? 0)) / a);
+    NG.last = actxRef.current.currentTime;
+    NG.env += alpha * (rms - NG.env);
     micLevelRef.current = NG.env;
     const now = actxRef.current.currentTime;
     if (NG.state === 0) { if (NG.env > NG.openTh) { NG.state = 1; } }
@@ -185,13 +191,13 @@ export function useAudioEngine(prodRef, onPitchUpdate) {
     rafRef.current = requestAnimationFrame(loop);
   }, [updateNoiseGate, updateCorrections]);
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      micStreamRef.current?.getTracks().forEach(t => t.stop());
-      actxRef.current?.close();
-    };
+  const closeAudio = useCallback(() => {
+    cancelAnimationFrame(rafRef.current);
+    micStreamRef.current?.getTracks().forEach(t => t.stop());
+    actxRef.current?.close();
+    actxRef.current = null;
   }, []);
+  useEffect(() => closeAudio, [closeAudio]);
 
   const playBeep = useCallback(async (freq = 880, duration = 0.06, vol = 0.12) => {
     await ensureContext();
@@ -210,5 +216,6 @@ export function useAudioEngine(prodRef, onPitchUpdate) {
     o.stop(actx.currentTime + duration + 0.02);
   }, [ensureContext]);
 
-  return { initAudio, applyFader, ensureContext, playBeep, getAudioContext: () => actxRef.current, getDestNode: () => destNodeRef.current, getMicLevel: () => micLevelRef.current };
+  const getMicLevel = useCallback(() => micLevelRef.current, []);
+  return { initAudio, closeAudio, applyFader, ensureContext, playBeep, getAudioContext: () => actxRef.current, getDestNode: () => destNodeRef.current, getMicLevel };
 }

@@ -3,7 +3,7 @@ import React, { memo } from 'react';
 const STYLES = ['trap', 'reggaeton', 'hiphop', 'house', 'drill', 'lofi', 'pop', 'rnb', 'rock', 'electronic'];
 
 export const BeatIA = memo(function BeatIA({
-  prompt, setPrompt,
+  beatUrl, prompt, setPrompt,
   bpm, setBpm,
   duration, setDuration,
   style, setStyle,
@@ -27,7 +27,7 @@ export const BeatIA = memo(function BeatIA({
         </div>
         <div className="beatField">
           <label>Duración (s)</label>
-          <input type="number" min={4} max={30} value={duration} onChange={(e) => setDuration(parseInt(e.target.value))} />
+          <input type="number" min={4} max={16} value={duration} onChange={(e) => setDuration(parseInt(e.target.value))} />
         </div>
       </div>
       <div className="beatStyles">

@@ -10,23 +10,6 @@ export function useDAW() {
   const eqMidRef = useRef(0);
   const eqHighRef = useRef(0);
 
-  const setAudioBuffer = useCallback((buf) => {
-    audioBufferRef.current = buf;
-    drawWave();
-  }, [drawWave]);
-
-  const setTrim = useCallback((start, end) => {
-    trimStartRef.current = start;
-    trimEndRef.current = end;
-    drawWave();
-  }, [drawWave]);
-
-  const setEQ = useCallback((low, mid, high) => {
-    eqLowRef.current = low;
-    eqMidRef.current = mid;
-    eqHighRef.current = high;
-  }, []);
-
   const drawWave = useCallback(() => {
     const cnv = canvasRef.current;
     if (!cnv || !audioBufferRef.current) return;
@@ -63,6 +46,23 @@ export function useDAW() {
     c.strokeStyle = '#E040FB'; c.lineWidth = 2;
     c.beginPath(); c.moveTo(ts * W, 0); c.lineTo(ts * W, H); c.stroke();
     c.beginPath(); c.moveTo(te * W, 0); c.lineTo(te * W, H); c.stroke();
+  }, []);
+
+  const setAudioBuffer = useCallback((buf) => {
+    audioBufferRef.current = buf;
+    drawWave();
+  }, [drawWave]);
+
+  const setTrim = useCallback((start, end) => {
+    trimStartRef.current = start;
+    trimEndRef.current = end;
+    drawWave();
+  }, [drawWave]);
+
+  const setEQ = useCallback((low, mid, high) => {
+    eqLowRef.current = low;
+    eqMidRef.current = mid;
+    eqHighRef.current = high;
   }, []);
 
   const getTrimmedInfo = useCallback(() => {
@@ -104,6 +104,7 @@ export function useDAW() {
     a.href = URL.createObjectURL(wav);
     a.download = 'byflow_audio.wav';
     a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
   }, []);
 
   return { canvasRef, setAudioBuffer, setTrim, setEQ, drawWave, process, exportWAV };
