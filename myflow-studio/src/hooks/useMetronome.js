@@ -11,7 +11,7 @@ export function useMetronome() {
     const actx = actxRef.current;
     if (!actx || metroRef.current.vol <= 0.001) return;
     if (actx.state === 'suspended') {
-      try { await actx.resume(); } catch (e) { return; }
+      try { await actx.resume(); } catch { return; }
     }
     const o = actx.createOscillator();
     const g = actx.createGain();

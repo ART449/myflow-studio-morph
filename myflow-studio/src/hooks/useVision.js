@@ -10,11 +10,14 @@ export function useVision(onFrame) {
   const tPrevRef = useRef(-1);
   const prevLmRef = useRef(null);
 
-  const initVision = useCallback(async () => {
+  const frame = useRef(onFrame);
+  useEffect(() => { frame.current = onFrame; }, [onFrame]);
+
+  const enableGestures = useCallback(async (stream, setStatus) => {
     const fs = await FilesetResolver.forVisionTasks(
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm'
     );
-    landmarkerRef.current = await HandLandmarker.createFromOptions(fs, {
+    const model = await HandLandmarker.createFromOptions(fs, {
       baseOptions: {
         modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
         delegate: 'GPU',
@@ -23,6 +26,12 @@ export function useVision(onFrame) {
       numHands: 1,
     });
 
+    if (stream !== streamRef.current) { model.close(); return; }
+    landmarkerRef.current = model;
+    setStatus('Gestos activos');
+  }, []);
+
+  const initVision = useCallback(async (setStatus) => {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: 'user',
@@ -40,12 +49,18 @@ export function useVision(onFrame) {
     video.muted = true;
     video.setAttribute('playsinline', 'true');
     video.setAttribute('webkit-playsinline', 'true');
-    await video.play();
+    try { await video.play(); } catch (error) {
+      stream.getTracks().forEach(t => t.stop());
+      throw error;
+    }
 
+    enableGestures(stream, setStatus).catch(() => {
+      if (stream === streamRef.current) setStatus('Sin gestos · usa los botones');
+    });
     const loop = () => {
       const v = videoRef.current;
       if (!v || v.ended || v.paused) { rafRef.current = requestAnimationFrame(loop); return; }
-      if (v.currentTime !== tPrevRef.current) {
+      if (landmarkerRef.current && v.currentTime !== tPrevRef.current) {
         tPrevRef.current = v.currentTime;
         const res = landmarkerRef.current?.detectForVideo(v, performance.now());
         let raw = null;
@@ -63,17 +78,19 @@ export function useVision(onFrame) {
           fingers = gesture.fingers;
           prevLmRef.current = lm;
         }
-        onFrame({ raw, px, py, landmarks: res?.landmarks?.[0] || null, videoWidth: v.videoWidth, videoHeight: v.videoHeight, gesture, fingers });
+        frame.current({ raw, px, py, landmarks: res?.landmarks?.[0] || null, videoWidth: v.videoWidth, videoHeight: v.videoHeight, gesture, fingers });
       }
       rafRef.current = requestAnimationFrame(loop);
     };
     loop();
-  }, [onFrame]);
+  }, [enableGestures]);
 
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       streamRef.current?.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+      landmarkerRef.current?.close();
     };
   }, []);
 

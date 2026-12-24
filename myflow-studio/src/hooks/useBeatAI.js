@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 
 const POLL_INTERVAL_MS = 1500;
 const MAX_POLL_SECONDS = 600;
@@ -10,7 +10,7 @@ export function useBeatAI() {
   const [status, setStatus] = useState('');
   const [progress, setProgress] = useState(0);
   const audioRef = useRef(null);
-  const sourceNodesRef = useRef([]);
+  const sequence = useRef(0);
   const pollTimerRef = useRef(null);
   const pollLockRef = useRef(false);
   const cancelledRef = useRef(false);
@@ -120,32 +120,41 @@ export function useBeatAI() {
     }
   }, []);
 
-  const playBeat = useCallback(async (actx, destination, volume = 0.5, onEnded) => {
-    if (!beatUrl || !actx) return;
-    if (actx.state === 'suspended') await actx.resume();
-    sourceNodesRef.current.forEach(n => { try { n.stop(); } catch {} });
-    sourceNodesRef.current = [];
+  const stopBeat = useCallback(() => {
+    sequence.current++;
+    const playing = audioRef.current;
+    if (!playing) return;
+    playing.src.stop();
+    playing.gain.disconnect();
+    audioRef.current = null;
+  }, []);
 
+  useEffect(() => () => {
+    stopBeat();
+    if (beatUrl?.startsWith('blob:')) URL.revokeObjectURL(beatUrl);
+  }, [beatUrl, stopBeat]);
+
+  const playBeat = useCallback(async (actx, mix, volume = 0.5) => {
+    if (!beatUrl || !actx || !mix) return false;
+    stopBeat();
+    const request = sequence.current;
+    if (actx.state === 'suspended') await actx.resume();
     const response = await fetch(beatUrl);
-    const arrayBuffer = await response.arrayBuffer();
-    const audioBuffer = await actx.decodeAudioData(arrayBuffer);
+    if (!response.ok) throw new Error('No se pudo descargar el beat');
+    const buffer = await actx.decodeAudioData(await response.arrayBuffer());
+    if (request !== sequence.current) return false;
     const src = actx.createBufferSource();
-    src.buffer = audioBuffer;
+    src.buffer = buffer;
     src.loop = true;
-    src.onended = () => onEnded?.();
     const gain = actx.createGain();
     gain.gain.value = volume;
     src.connect(gain);
-    gain.connect(destination || actx.destination);
+    gain.connect(actx.destination);
+    gain.connect(mix);
     src.start();
-    sourceNodesRef.current.push(src);
     audioRef.current = { src, gain };
-  }, [beatUrl]);
-
-  const stopBeat = useCallback(() => {
-    sourceNodesRef.current.forEach(n => { try { n.stop(); } catch {} });
-    sourceNodesRef.current = [];
-  }, []);
+    return true;
+  }, [beatUrl, stopBeat]);
 
   const setVolume = useCallback((vol) => {
     if (audioRef.current?.gain) {

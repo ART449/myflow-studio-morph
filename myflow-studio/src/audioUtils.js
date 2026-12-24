@@ -12,7 +12,7 @@ import { NOTE_NAMES, ESCALAS } from './constants.js';
 export const centsOff = (m, t) => Math.round((m - t) * 100);
 
 export const nearestScale = (m, scaleName) => {
-  const sc = ESCALAS[scaleName] || ESCALAS.mayor;
+  const sc = Array.isArray(scaleName) ? scaleName : ESCALAS[scaleName] || ESCALAS.mayor;
   let best = m, d_ = 99;
   const oct = Math.floor(m / 12);
   for (let i = oct - 2; i <= oct + 2; i++) {
@@ -33,103 +33,40 @@ export const musicalStrength = (rawDev, as) => {
   return s * (1 - Math.exp(-(d - 0.8) * 2.5)) * 0.7 + s * 0.3;
 };
 
-// Hybrid pitch detector: autocorrelation + YIN
-const PITCH_BUF_SIZE = 7;
-const pitchBuf = [];
-let pitchHz = 0;
-let pitchClarity = 0;
+// YIN: first sufficiently periodic minimum, with sub-sample interpolation.
+export function detectPitch(analyser, rate) {
+  const silent = { pitchHz: 0, pitchClarity: 0 };
+  if (!analyser || !rate) return silent;
+  const x = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(x);
+  let energy = 0;
+  for (const v of x) energy += v * v;
+  if (energy / x.length < 0.0005 ** 2) return silent;
 
-function parabolicInterp(ns, i) {
-  const a = ns[i - 1], b = ns[i], c = ns[i + 1];
-  const d = (a - c) * 0.5 / (a - 2 * b + c);
-  return d || 0;
-}
-
-function cumMeanNormDiff(buf, tau) {
-  let sum = 0;
-  for (let i = 0; i + tau < buf.length; i++) {
-    const d = buf[i] - buf[i + tau];
-    sum += d * d;
-  }
-  const n = buf.length - tau;
-  if (n <= 0) return 1;
-  const df = sum / n;
-  let mns = 0;
-  for (let k = 1; k <= tau; k++) {
-    let s = 0;
-    for (let i = 0; i + k < buf.length; i++) {
-      const d = buf[i] - buf[i + k];
-      s += d * d;
+  const lo = Math.floor(rate / 1200);
+  const hi = Math.min(Math.ceil(rate / 60), Math.floor(x.length / 2) - 1);
+  const diff = new Float32Array(hi + 2);
+  let total = 0;
+  for (let lag = 1; lag <= hi + 1; lag++) {
+    let sum = 0;
+    for (let j = 0; j < x.length - hi - 1; j++) {
+      const delta = x[j] - x[j + lag];
+      sum += delta * delta;
     }
-    mns += s / (buf.length - k);
+    total += sum;
+    diff[lag] = total ? sum * lag / total : 1;
+    const k = lag - 1;
+    if (k < lo || diff[k] >= 0.2 || diff[k] >= diff[k - 1] || diff[k] > diff[lag]) continue;
+    const curvature = diff[k - 1] + diff[lag] - 2 * diff[k];
+    const offset = (diff[k - 1] - diff[lag]) / (2 * curvature);
+    return { pitchHz: rate / (k + offset), pitchClarity: 1 - diff[k] };
   }
-  return df / (mns / tau + 1e-10);
-}
-
-export function detectPitch(aPitch, sampleRate) {
-  if (!aPitch || !sampleRate) return { pitchHz: 0, pitchClarity: 0 };
-  const n = aPitch.fftSize;
-  const pdBuf = new Float32Array(n);
-  aPitch.getFloatTimeDomainData(pdBuf);
-
-  let rms = 0;
-  for (let i = 0; i < n; i++) rms += pdBuf[i] * pdBuf[i];
-  rms = Math.sqrt(rms / n);
-  if (rms < 0.0005) { pitchHz = 0; pitchClarity = 0; return { pitchHz: 0, pitchClarity: 0 }; }
-
-  const lo = Math.floor(sampleRate / 1200);
-  const hi = Math.floor(sampleRate / 60);
-  const ns = new Float32Array(hi + 2);
-  for (let tau = lo; tau <= hi; tau++) {
-    let num = 0, den1 = 0, den2 = 0;
-    for (let i = 0; i + tau < n; i++) {
-      num += pdBuf[i] * pdBuf[i + tau];
-      den1 += pdBuf[i] * pdBuf[i];
-      den2 += pdBuf[i + tau] * pdBuf[i + tau];
-    }
-    ns[tau] = -num / Math.sqrt(den1 * den2 + 1e-12);
-  }
-
-  let peakTau = 0, peakVal = -Infinity;
-  for (let tau = lo + 1; tau < hi; tau++) {
-    if (ns[tau] > peakVal && ns[tau] > ns[tau - 1] && ns[tau] > ns[tau + 1]) {
-      peakVal = ns[tau]; peakTau = tau;
-    }
-  }
-
-  let bestTau = 0, bestD = Infinity;
-  if (peakTau > 0) {
-    for (let dt = -2; dt <= 2; dt++) {
-      const t = peakTau + dt;
-      if (t < lo || t > hi) continue;
-      const cmf = cumMeanNormDiff(pdBuf, t);
-      if (cmf < bestD) { bestD = cmf; bestTau = t; }
-    }
-  } else {
-    for (let tau = lo; tau <= hi; tau++) {
-      const cmf = cumMeanNormDiff(pdBuf, tau);
-      if (cmf < bestD) { bestD = cmf; bestTau = tau; }
-    }
-  }
-
-  const clarity = Math.max(0, 1 - bestD);
-  if (bestD > 0.5 || bestTau === 0) { pitchHz = 0; pitchClarity = 0; return { pitchHz: 0, pitchClarity: 0 }; }
-  const interp = parabolicInterp(ns, bestTau);
-  const f = sampleRate / (bestTau + interp);
-  if (f < 60 || f > 1200) { pitchHz = 0; pitchClarity = 0; return { pitchHz: 0, pitchClarity: 0 }; }
-
-  pitchBuf.push(f);
-  pitchClarity = clarity;
-  if (pitchBuf.length > PITCH_BUF_SIZE) pitchBuf.shift();
-  const sorted = [...pitchBuf].sort((a, b) => a - b);
-  const med = sorted[Math.floor(sorted.length / 2)];
-  pitchHz = pitchHz ? (pitchHz * 0.55 + med * 0.45) : med;
-  return { pitchHz, pitchClarity };
+  return silent;
 }
 
 // Jungle pitch shifter
 function buildDownRamp(c, a, f, up) {
-  const n = Math.round((a + f) * c.sampleRate);
+  const n = Math.round(a * c.sampleRate);
   const b = c.createBuffer(1, n, c.sampleRate);
   const p = b.getChannelData(0);
   const l = Math.min(n, Math.round(a * c.sampleRate));
@@ -137,7 +74,7 @@ function buildDownRamp(c, a, f, up) {
   return b;
 }
 function buildFlat(c, a, f) {
-  const n = Math.round((a + f) * c.sampleRate);
+  const n = Math.round(a * c.sampleRate);
   const b = c.createBuffer(1, n, c.sampleRate);
   const p = b.getChannelData(0);
   const l = Math.min(n, Math.round(f * c.sampleRate));
@@ -165,6 +102,8 @@ export class Jungle {
     this.g1 = c.createGain(); this.g2 = c.createGain();
     m1.connect(this.g1); m2.connect(this.g2);
     const d1 = c.createDelay(1), d2 = c.createDelay(1);
+    this.delays = [d1, d2];
+    this.g1.gain.value = this.g2.gain.value = 0;
     this.g1.connect(d1.delayTime); this.g2.connect(d2.delayTime);
     const g1 = c.createGain(), g2 = c.createGain();
     g1.gain.value = 0; g2.gain.value = 0;
@@ -179,6 +118,8 @@ export class Jungle {
   setMult(m) {
     const v = this.dT * m;
     const t = this.c.currentTime;
+    // A negative slope needs a positive delay offset to avoid clamping at zero.
+    for (const delay of this.delays) delay.delayTime.setTargetAtTime(Math.max(0, -v), t, 0.015);
     this.g1.gain.setTargetAtTime(v, t, 0.015);
     this.g2.gain.setTargetAtTime(v, t, 0.015);
   }

@@ -28,11 +28,11 @@ function loadUserPresets() {
   try {
     const j = localStorage.getItem(LS_PRESETS);
     return j ? JSON.parse(j) : {};
-  } catch (e) { return {}; }
+  } catch { return {}; }
 }
 
 function saveUserPresets(obj) {
-  try { localStorage.setItem(LS_PRESETS, JSON.stringify(obj)); } catch (e) {}
+  try { localStorage.setItem(LS_PRESETS, JSON.stringify(obj)); } catch {}
 }
 
 function App() {
@@ -87,92 +87,18 @@ function App() {
   const videoStreamRef = useRef(null);
 
   const {
-    initAudio, applyFader, ensureContext, playBeep, getAudioContext, getDestNode, getMicLevel
+    initAudio, closeAudio, applyFader, ensureContext, playBeep, getAudioContext, getDestNode, getMicLevel
   } = useAudioEngine(prodRef, useCallback((info) => {
     setPitchInfo(info);
   }, []));
   const beatAI = useBeatAI();
 
-  const handleGestureAction = useCallback(async (action) => {
-    await ensureContext();
-    setGestureAction(action.label);
-    setStatus(action.desc);
-    playBeep(action.id.startsWith('beat_') ? 660 : 880, 0.07, 0.12);
-
-    switch (action.id) {
-      case 'rec':
-        handleRec();
-        break;
-      case 'stop':
-        if (recording.isRecording) recording.stop();
-        if (beatPlaying) { beatAI.stopBeat(); setBeatPlaying(false); }
-        if (warmMode) setWarmMode(false);
-        break;
-      case 'beat_toggle':
-        setBeatPanelOpen(o => !o);
-        break;
-      case 'beat_generate':
-        if (!beatPrompt.trim()) {
-          setStatus('Escribe un prompt para Beat IA primero');
-          return;
-        }
-        setBeatPanelOpen(true);
-        handleGenerateBeat();
-        break;
-      case 'beat_play':
-        handlePlayBeat();
-        break;
-      case 'beat_style_next':
-        setBeatStyle(prev => {
-          const styles = beatStylesRef.current;
-          const idx = styles.indexOf(prev);
-          const next = styles[(idx + 1) % styles.length];
-          setStatus('Estilo beat: ' + next);
-          return next;
-        });
-        break;
-      case 'cursor_select':
-        // placeholder: en futuro puede mover cursor o seleccionar UI
-        break;
-      case 'secondary':
-        // placeholder: acción secundaria configurable
-        break;
-      default:
-        break;
-    }
-  }, [ensureContext, playBeep, recording, beatPlaying, warmMode, beatPrompt, beatAI, handleGenerateBeat, handlePlayBeat, handleRec]);
-
-  const onVisionFrame = useCallback(({ raw, landmarks: lm, gesture: g }) => {
-    setLandmarks(lm);
-    setGesture(g);
-    if (raw !== null) {
-      const denom = Math.max(cal.max - cal.min, 1e-6);
-      const x = Math.min(1, Math.max(0, (raw - cal.min) / denom));
-      const nextFader = fader + 0.25 * (x - fader);
-      setFader(nextFader);
-      applyFader(nextFader);
-    }
-    if (!g) return;
-
-    // Actualizar contexto de gestos
-    const ctx = gestureCtxRef.current;
-    ctx.lastFistDown = g.isFist && g.velocity.dy > 0.005;
-    const now = Date.now();
-    const prev = prevGestureRef.current;
-    const action = findAction(g, prev, ctx, now);
-    prevGestureRef.current = g;
-    if (action) {
-      ctx.lastFired[action.id] = now;
-      handleGestureAction(action);
-    }
-  }, [cal, fader, applyFader, handleGestureAction]);
-
-  const { videoRef, initVision } = useVision(onVisionFrame);
-
   const metronome = useMetronome();
 
   const recording = useRecording();
-  const { canvasRef, setAudioBuffer, setTrim, setEQ, process, exportWAV } = useDAW();
+  const { canvasRef, setAudioBuffer, setTrim, setEQ, drawWave, process, exportWAV } = useDAW();
+
+  useEffect(() => { if (dawModalOpen) drawWave(); }, [dawModalOpen, drawWave]);
 
   // Update mic level display
   useEffect(() => {
@@ -187,32 +113,7 @@ function App() {
       setMetroState({ bpm: s.bpm, sig: s.sig, vol: s.vol });
     }, 200);
     return () => clearInterval(id);
-  }, [metronome]);
-
-  const handleStart = useCallback(async () => {
-    setLoading(true);
-    try {
-      await initAudio();
-      const actx = getAudioContext();
-      if (actx && actx.state === 'suspended') await actx.resume();
-      metronome.setAudioContext(actx);
-      await initVision();
-      if (videoRef.current) videoStreamRef.current = videoRef.current.srcObject;
-      setStarted(true);
-      setWarmMode(false);
-      setStatus('Listo · cierra=natural · abre=producido · gestos activos');
-      playBeep(440, 0.08, 0.1);
-    } catch (e) {
-      setLoading(false);
-      setStatus('Error: ' + e.message);
-      const msg = e.name === 'NotAllowedError'
-        ? 'Permiso de cámara/micrófono denegado. Actívalos y recarga.'
-        : 'Necesito cámara y micrófono.';
-      alert(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [initAudio, initVision, getAudioContext, metronome, videoRef, playBeep]);
+  }, [metronome.getState]);
 
   const handleCalClose = useCallback(() => {
     if (!landmarks) { setStatus('Muestra la mano primero'); return; }
@@ -231,20 +132,16 @@ function App() {
   }, [landmarks]);
 
   const toggleWarmMode = useCallback(() => {
-    setWarmMode((prev) => {
-      const next = !prev;
-      if (next) {
-        if (recording.isRecording) recording.toggle();
-        metronome.start(({ beat }) => setMetroBeat(beat));
-        setStatus('Modo calentamiento 🎧');
-      } else {
-        metronome.stop();
-        setMetroBeat(-1);
-        setStatus('Modo performance');
-      }
-      return next;
-    });
-  }, [metronome, recording]);
+    if (recording.isRecording || recording.saving) return;
+    if (warmMode) {
+      metronome.stop();
+      setMetroBeat(-1);
+    } else {
+      metronome.start(({ beat }) => setMetroBeat(beat));
+    }
+    setWarmMode(!warmMode);
+    setStatus(warmMode ? 'Modo performance' : 'Modo calentamiento 🎧');
+  }, [metronome, recording, warmMode]);
 
   const applyPreset = useCallback((key) => {
     const p = PRESETS_CORO[key];
@@ -299,22 +196,25 @@ function App() {
     setStatus('Preset cargado: ' + name);
   }, [userPresets]);
 
-  const handleRec = useCallback(() => {
+  const handleRec = useCallback(async () => {
     if (warmMode) { setStatus('Desactiva modo calentamiento para grabar'); return; }
-    const currentlyRecording = recording.isRecording;
-    if (currentlyRecording) {
-      recording.stop();
-      setTimeout(() => {
-        const vBlob = recording.getVideoBlob();
-        const buf = recording.getAudioBuffer();
-        if (vBlob) setVideoBlob(vBlob);
-        if (buf) setAudioBuffer(buf);
-        setVideoModalOpen(true);
-      }, 400);
-    } else {
-      recording.toggle(videoStreamRef.current, getDestNode());
+    if (recording.saving || videoModalOpen || dawModalOpen) return;
+    try {
+      if (!recording.isRecording) {
+        recording.start(videoStreamRef.current, getDestNode());
+        setStatus('Grabando…');
+        return;
+      }
+      setStatus('Preparando toma…');
+      const clip = await recording.stop();
+      if (!clip) return;
+      setVideoBlob(clip.video);
+      setVideoModalOpen(true);
+      setStatus(clip.buffer ? 'Toma lista' : 'Solo video disponible');
+    } catch (error) {
+      setStatus(error.message);
     }
-  }, [recording, warmMode, getDestNode, setAudioBuffer]);
+  }, [recording, warmMode, getDestNode, videoModalOpen, dawModalOpen]);
 
   const handleEdit = useCallback(() => {
     setVideoModalOpen(false);
@@ -328,7 +228,9 @@ function App() {
   }, [recording, setAudioBuffer]);
 
   const handleGenerateBeat = useCallback(async () => {
-    if (!beatPrompt.trim()) return;
+    if (!beatPrompt.trim() || beatAI.loading) return;
+    beatAI.stopBeat();
+    setBeatPlaying(false);
     try {
       await beatAI.generateBeat(beatPrompt, { bpm: beatBpm, duration: beatDuration, style: beatStyle });
       setStatus('Beat generado ✓');
@@ -345,10 +247,114 @@ function App() {
       beatAI.stopBeat();
       setBeatPlaying(false);
     } else {
-      await beatAI.playBeat(actx, actx.destination, beatVolume, () => setBeatPlaying(false));
-      setBeatPlaying(true);
+      try {
+        if (await beatAI.playBeat(actx, getDestNode(), beatVolume)) setBeatPlaying(true);
+      } catch (error) {
+        setStatus('Beat IA · ' + error.message);
+      }
     }
-  }, [beatAI, getAudioContext, beatPlaying, beatVolume, ensureContext]);
+  }, [beatAI, getAudioContext, getDestNode, beatPlaying, beatVolume, ensureContext]);
+
+  const handleGestureAction = useCallback(async (action) => {
+    await ensureContext();
+    setGestureAction(action.label);
+    setStatus(action.desc);
+    playBeep(action.id.startsWith('beat_') ? 660 : 880, 0.07, 0.12);
+
+    switch (action.id) {
+      case 'rec':
+        handleRec();
+        break;
+      case 'stop':
+        if (recording.isRecording) handleRec();
+        if (beatPlaying) { beatAI.stopBeat(); setBeatPlaying(false); }
+        if (warmMode) toggleWarmMode();
+        break;
+      case 'beat_toggle':
+        setBeatPanelOpen(o => !o);
+        break;
+      case 'beat_generate':
+        if (!beatPrompt.trim()) {
+          setStatus('Escribe un prompt para Beat IA primero');
+          return;
+        }
+        setBeatPanelOpen(true);
+        handleGenerateBeat();
+        break;
+      case 'beat_play':
+        handlePlayBeat();
+        break;
+      case 'beat_style_next':
+        setBeatStyle(prev => {
+          const styles = beatStylesRef.current;
+          const idx = styles.indexOf(prev);
+          const next = styles[(idx + 1) % styles.length];
+          setStatus('Estilo beat: ' + next);
+          return next;
+        });
+        break;
+      case 'cursor_select':
+        // placeholder: en futuro puede mover cursor o seleccionar UI
+        break;
+      case 'secondary':
+        // placeholder: acción secundaria configurable
+        break;
+      default:
+        break;
+    }
+  }, [ensureContext, playBeep, recording, beatPlaying, warmMode, beatPrompt, beatAI, handleGenerateBeat, handlePlayBeat, handleRec, toggleWarmMode]);
+
+  const onVisionFrame = useCallback(({ raw, landmarks: lm, gesture: g }) => {
+    setLandmarks(lm);
+    setGesture(g);
+    if (raw !== null) {
+      const denom = Math.max(cal.max - cal.min, 1e-6);
+      const x = Math.min(1, Math.max(0, (raw - cal.min) / denom));
+      const nextFader = fader + 0.25 * (x - fader);
+      setFader(nextFader);
+      applyFader(nextFader);
+    }
+    if (!g || videoModalOpen || dawModalOpen || recording.saving) return;
+
+    // Actualizar contexto de gestos
+    const ctx = gestureCtxRef.current;
+    ctx.lastFistDown = g.isFist && g.velocity.dy > 0.005;
+    const now = Date.now();
+    const prev = prevGestureRef.current;
+    const action = findAction(g, prev, ctx, now);
+    prevGestureRef.current = g;
+    if (action) {
+      ctx.lastFired[action.id] = now;
+      handleGestureAction(action);
+    }
+  }, [cal, fader, applyFader, handleGestureAction, videoModalOpen, dawModalOpen, recording.saving]);
+
+  const { videoRef, initVision } = useVision(onVisionFrame);
+
+  const handleStart = useCallback(async () => {
+    setLoading(true);
+    try {
+      await initAudio();
+      const actx = getAudioContext();
+      if (actx && actx.state === 'suspended') await actx.resume();
+      metronome.setAudioContext(actx);
+      await initVision(setStatus);
+      if (videoRef.current) videoStreamRef.current = videoRef.current.srcObject;
+      setStarted(true);
+      setWarmMode(false);
+      setStatus('Listo · cierra=natural · abre=producido');
+      playBeep(440, 0.08, 0.1);
+    } catch (e) {
+      closeAudio();
+      setStatus('Error: ' + e.message);
+      const msg = e.name === 'NotAllowedError'
+        ? 'Permiso de cámara/micrófono denegado. Actívalos y recarga.'
+        : 'Necesito cámara y micrófono.';
+      alert(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [initAudio, closeAudio, initVision, getAudioContext, metronome, videoRef, playBeep]);
 
   const handleProcess = useCallback(async () => {
     await process();
@@ -406,7 +412,15 @@ function App() {
       )}
 
       <div id="brand">🐝 ByFlow STUDIO</div>
-      <div id="faderCol"><div id="faderFill" style={{ height: (fader * 100).toFixed(0) + '%' }} /></div>
+      <div id="faderCol">
+        <div id="faderFill" style={{ height: (fader * 100).toFixed(0) + '%' }} />
+        <input type="range" min="0" max="100" aria-label="Mezcla de voz" value={Math.round(fader * 100)}
+          onChange={e => {
+            const value = Number(e.target.value) / 100;
+            setFader(value);
+            applyFader(value);
+          }} />
+      </div>
       <div id="label" style={{ color: labelColor }}>{labelText}</div>
       <div id="sub">cierra=natural · abre=producido · {gestureHint || 'esperando mano…'}</div>
       <div id="pitchNote">
@@ -451,7 +465,7 @@ function App() {
 
       <div id="controls">
         <button onClick={handleCalClose}>✊ Cal CERR</button>
-        <button id="btnRec" className={recording.isRecording ? 'recording' : ''} onClick={handleRec} title="GRABAR">
+        <button id="btnRec" disabled={recording.saving} className={recording.isRecording ? 'recording' : ''} onClick={handleRec} title="GRABAR">
           {recording.isRecording ? '■' : 'REC'}
         </button>
         <button onClick={handleCalOpen}>🖐 Cal ABI</button>
@@ -461,7 +475,7 @@ function App() {
 
       <VideoModal
         open={videoModalOpen}
-        videoBlob={videoBlob}
+        videoBlob={videoBlob} hasAudio={!!recording.getAudioBuffer()}
         onClose={() => setVideoModalOpen(false)}
         onEdit={handleEdit}
         onDownloadVideo={recording.downloadVideo}
@@ -493,7 +507,8 @@ function App() {
               style={beatStyle}
               setStyle={setBeatStyle}
               volume={beatVolume}
-              setVolume={setBeatVolume}
+              beatUrl={beatAI.beatUrl}
+              setVolume={value => { setBeatVolume(value); beatAI.setVolume(value); }}
               loading={beatAI.loading}
               error={beatAI.error}
               status={beatAI.status}

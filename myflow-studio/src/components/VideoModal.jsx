@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 
-export function VideoModal({ open, videoBlob, onClose, onEdit, onDownloadVideo, onDownloadWAV, onShare }) {
+export function VideoModal({ open, videoBlob, hasAudio, onClose, onEdit, onDownloadVideo, onDownloadWAV, onShare }) {
   const url = useMemo(() => {
     if (!open || !videoBlob) return '';
     return URL.createObjectURL(videoBlob);
@@ -22,12 +22,12 @@ export function VideoModal({ open, videoBlob, onClose, onEdit, onDownloadVideo, 
         <button onClick={onDownloadVideo}>⬇ Guardar video</button>
       </div>
       <div className="modalRow">
-        <button onClick={onDownloadWAV} style={{ flex: 1, background: 'var(--ylw)', color: 'var(--bg)', borderColor: 'var(--ylw)' }}>
+        <button disabled={!hasAudio} onClick={onDownloadWAV} style={{ flex: 1, background: 'var(--ylw)', color: 'var(--bg)', borderColor: 'var(--ylw)' }}>
           ⬇ Descargar WAV
         </button>
       </div>
       <div className="modalRow">
-        <button onClick={onEdit} style={{ flex: 1 }}>🎛 Editar audio</button>
+        <button disabled={!hasAudio} onClick={onEdit} style={{ flex: 1 }}>🎛 Editar audio</button>
         <button onClick={onClose} style={{ flex: 1 }}>↺ Otra</button>
       </div>
     </div>

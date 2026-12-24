@@ -61,7 +61,7 @@ export const ProducerPanel = memo(function ProducerPanel({ prod, setProd, open, 
               className={`vcBtn ${prod.nVoces === n ? 'on' : ''}`}
               onClick={() => update('nVoces', n)}
             >
-              {n} voz{ n > 1 ? 'es' : ''}
+              {n} {n > 1 ? 'voces' : 'voz'}
             </button>
           ))}
         </div>
